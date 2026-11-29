@@ -112,6 +112,7 @@ final class RecordingProcessTapController: ProcessTapControlling {
 final class StubProcessMonitor: AudioProcessMonitoring {
     var activeApps: [AudioApp] = []
     var onAppsChanged: (([AudioApp]) -> Void)?
+    var keepAppWhenSilent: ((String) -> Bool)?
     func start() {}
     func stop() {}
 }

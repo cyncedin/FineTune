@@ -23,7 +23,7 @@ import os
 
 @MainActor
 final class ProcessTapController: ProcessTapControlling {
-    let app: AudioApp
+    private(set) var app: AudioApp
     private let logger: Logger
     // Note: This queue is passed to AudioDeviceCreateIOProcIDWithBlock but the actual
     // audio callback runs on CoreAudio's real-time HAL I/O thread, not this queue.
@@ -523,6 +523,46 @@ final class ProcessTapController: ProcessTapControlling {
 
         didLogEQBypassForMultichannel = true
         logger.info("EQ processing is stereo-only and will be bypassed for tap format with \(asbd.mChannelsPerFrame) channels.")
+    }
+
+    /// Updates which process objects the live tap(s) capture, in place. Used when an app
+    /// gains or loses helper processes (e.g. Chrome starting a new audio helper) so a
+    /// muted app stays muted without any gap from tearing the tap down.
+    func updateProcessObjectIDs(_ processObjectIDs: [AudioObjectID]) -> Bool {
+        guard Set(processObjectIDs) != Set(app.processObjectIDs) else { return true }
+        guard !processObjectIDs.isEmpty else { return false }
+
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioTapPropertyDescription,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        for resources in [primaryResources, secondaryResources] {
+            guard resources.tapID.isValid, let description = resources.tapDescription else { continue }
+            description.processes = processObjectIDs
+            var descriptionRef: CATapDescription = description
+            let err = withUnsafeMutablePointer(to: &descriptionRef) { ptr in
+                AudioObjectSetPropertyData(
+                    resources.tapID, &address, 0, nil,
+                    UInt32(MemoryLayout<CATapDescription>.size), ptr
+                )
+            }
+            if err != noErr {
+                logger.error("Failed to update tap processes for \(self.app.name, privacy: .public): \(err)")
+                return false
+            }
+        }
+
+        app = AudioApp(
+            id: app.id,
+            processObjectIDs: processObjectIDs,
+            name: app.name,
+            icon: app.icon,
+            bundleID: app.bundleID,
+            isHelperBacked: app.isHelperBacked
+        )
+        logger.info("Updated tap for \(self.app.name, privacy: .public) to \(processObjectIDs.count) process(es)")
+        return true
     }
 
     /// Creates a process tap, preferring a device-stream tap to preserve multichannel routing.

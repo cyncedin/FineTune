@@ -108,6 +108,7 @@ final class SettingsManager {
         var pinnedAppInfo: [String: PinnedAppInfo] = [:]  // Persistence identifier → app metadata
         var ignoredApps: Set<String> = []  // Persistence identifiers of hidden apps
         var ignoredAppInfo: [String: IgnoredAppInfo] = [:]  // Persistence identifier → app metadata
+        var mutedAppInfo: [String: PinnedAppInfo] = [:]  // Persistence identifier → metadata of muted apps (shown while not running)
 
         // DDC monitor speaker volumes (keyed by CoreAudio device UID for stability across reboots)
         var ddcVolumes: [String: Int] = [:]       // device UID → volume (0-100)
@@ -168,6 +169,7 @@ final class SettingsManager {
             pinnedAppInfo = try c.decodeIfPresent([String: PinnedAppInfo].self, forKey: .pinnedAppInfo) ?? [:]
             ignoredApps = try c.decodeIfPresent(Set<String>.self, forKey: .ignoredApps) ?? []
             ignoredAppInfo = try c.decodeIfPresent([String: IgnoredAppInfo].self, forKey: .ignoredAppInfo) ?? [:]
+            mutedAppInfo = try c.decodeIfPresent([String: PinnedAppInfo].self, forKey: .mutedAppInfo) ?? [:]
             ddcVolumes = try c.decodeIfPresent([String: Int].self, forKey: .ddcVolumes) ?? [:]
             ddcMuteStates = try c.decodeIfPresent([String: Bool].self, forKey: .ddcMuteStates) ?? [:]
             ddcSavedVolumes = try c.decodeIfPresent([String: Int].self, forKey: .ddcSavedVolumes) ?? [:]
@@ -258,7 +260,23 @@ final class SettingsManager {
 
     func setMute(for identifier: String, to muted: Bool) {
         settings.appMutes[identifier] = muted
+        if !muted {
+            settings.mutedAppInfo.removeValue(forKey: identifier)
+        }
         scheduleSave()
+    }
+
+    /// Remembers name/bundle of a muted app so it can be listed (and unmuted) while it isn't running.
+    func rememberMutedApp(_ info: PinnedAppInfo) {
+        settings.mutedAppInfo[info.persistenceIdentifier] = info
+        scheduleSave()
+    }
+
+    /// Metadata for every app that is currently persisted as muted.
+    func getMutedAppInfo() -> [PinnedAppInfo] {
+        settings.appMutes.compactMap { identifier, muted in
+            muted ? settings.mutedAppInfo[identifier] : nil
+        }
     }
 
     func getEQSettings(for appIdentifier: String) -> EQSettings {
@@ -840,6 +858,7 @@ final class SettingsManager {
         settings.pinnedAppInfo.removeAll()
         settings.ignoredApps.removeAll()
         settings.ignoredAppInfo.removeAll()
+        settings.mutedAppInfo.removeAll()
         settings.appSettings = AppSettings()
         settings.systemSoundsFollowsDefault = true
         settings.lockedInputDeviceUID = nil

@@ -796,7 +796,7 @@ struct MenuBarPopupView: View {
                             icon: displayableApp.icon,
                             name: info.displayName,
                             isIgnored: false,
-                            isPinned: true,
+                            isPinned: audioEngine.isPinned(identifier: info.persistenceIdentifier),
                             onToggleVisibility: {
                                 let hiddenInfo = IgnoredAppInfo(
                                     persistenceIdentifier: info.persistenceIdentifier,
@@ -806,7 +806,11 @@ struct MenuBarPopupView: View {
                                 audioEngine.settingsManager.ignoreApp(info.persistenceIdentifier, info: hiddenInfo)
                             },
                             onTogglePin: {
-                                audioEngine.unpinApp(info.persistenceIdentifier)
+                                if audioEngine.isPinned(identifier: info.persistenceIdentifier) {
+                                    audioEngine.unpinApp(info.persistenceIdentifier)
+                                } else {
+                                    audioEngine.settingsManager.pinApp(info.persistenceIdentifier, info: info)
+                                }
                             }
                         )
                     }

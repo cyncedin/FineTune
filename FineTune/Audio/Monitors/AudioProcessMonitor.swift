@@ -14,6 +14,7 @@ private struct AppFingerprint: Hashable {
 final class AudioProcessMonitor: AudioProcessMonitoring {
     private(set) var activeApps: [AudioApp] = []
     var onAppsChanged: (([AudioApp]) -> Void)?
+    var keepAppWhenSilent: ((String) -> Bool)?
 
     private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "FineTune", category: "AudioProcessMonitor")
 
@@ -201,6 +202,10 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
         }
     }
 
+    func requestRefresh() {
+        refresh()
+    }
+
     private func refresh() {
         do {
             let processIDs = try AudioObjectID.readProcessList()
@@ -212,10 +217,15 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
             let myPID = ProcessInfo.processInfo.processIdentifier
 
             var appsByPID: [pid_t: AudioApp] = [:]
+            // Apps with at least one process currently sending audio to an output.
+            var playingPIDs: Set<pid_t> = []
 
+            // Group *all* audio processes by their owning app (not only the ones playing
+            // right now). That way a tap covers every helper of an app — e.g. all of
+            // Chrome's helper processes — before they start producing sound.
             for objectID in processIDs {
                 guard let pid = try? objectID.readProcessPID(), pid != myPID else { continue }
-                guard objectID.readProcessIsRunning() else { continue }
+                let isPlaying = objectID.readProcessIsRunningOutput()
 
                 // Try to find the parent app (for helper processes like Safari Graphics and Media)
                 let directApp = runningAppsByPID[pid]
@@ -237,6 +247,8 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
 
                 // Skip system daemons (siri, coreaudio, etc.) - they shouldn't appear in the apps list
                 if isSystemDaemon(bundleID: bundleID, name: name) { continue }
+
+                if isPlaying { playingPIDs.insert(parentPID) }
 
                 // Merge helper process objectIDs into parent app entry
                 if let existing = appsByPID[parentPID] {
@@ -268,7 +280,12 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
             // Update per-process listeners
             updateProcessListeners(for: processIDs)
 
-            let sorted = appsByPID.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            // Only show apps that are actually playing audio right now, plus apps the
+            // engine wants to keep (muted apps), so their mute keeps covering new helpers.
+            let visible = appsByPID.values.filter { app in
+                playingPIDs.contains(app.id) || (keepAppWhenSilent?(app.persistenceIdentifier) ?? false)
+            }
+            let sorted = visible.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 
             // Only fire callback if the app list actually changed (avoids churn from periodic refresh)
             let oldSet = Set(activeApps.map { AppFingerprint(pid: $0.id, objectIDs: $0.processObjectIDs) })
@@ -304,7 +321,7 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
 
     private func addProcessListener(for objectID: AudioObjectID) {
         var address = AudioObjectPropertyAddress(
-            mSelector: kAudioProcessPropertyIsRunning,
+            mSelector: kAudioProcessPropertyIsRunningOutput,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
@@ -328,7 +345,7 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
         guard let block = processListenerBlocks.removeValue(forKey: objectID) else { return }
 
         var address = AudioObjectPropertyAddress(
-            mSelector: kAudioProcessPropertyIsRunning,
+            mSelector: kAudioProcessPropertyIsRunningOutput,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )

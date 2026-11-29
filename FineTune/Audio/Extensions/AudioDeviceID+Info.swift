@@ -42,6 +42,12 @@ nonisolated extension AudioObjectID {
         (try? readBool(kAudioProcessPropertyIsRunning)) ?? false
     }
 
+    /// True only while the process is actually sending audio to an output device
+    /// (unlike `readProcessIsRunning`, which is also true for microphone-only use).
+    func readProcessIsRunningOutput() -> Bool {
+        (try? readBool(kAudioProcessPropertyIsRunningOutput)) ?? false
+    }
+
     func readProcessBundleID() -> String? {
         try? readString(kAudioProcessPropertyBundleID)
     }

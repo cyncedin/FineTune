@@ -350,8 +350,14 @@ final class AudioEngine {
         }
 
         processMonitor.onAppsChanged = { [weak self] apps in
+            self?.syncTapProcessLists(apps)
             self?.applyPersistedSettings()
             self?.scheduleStaleCleanup()
+        }
+        // Muted apps stay tracked while they run (even when silent) so their tap keeps
+        // covering every new window/tab/helper process.
+        processMonitor.keepAppWhenSilent = { [weak self] identifier in
+            self?.settingsManager.getMute(for: identifier) ?? false
         }
 
         // Priority order closures — only for concrete AudioDeviceMonitor
@@ -429,13 +435,25 @@ final class AudioEngine {
             .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
             .map { DisplayableApp.pinnedInactive($0) }
 
-        // Unpinned active apps (sorted alphabetically)
+        // Unpinned active apps: playing apps first, muted ones after (each alphabetical)
         let unpinnedActive = activeApps
             .filter { !appListCoordinator.isPinned(identifier: $0.persistenceIdentifier) }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            .sorted { lhs, rhs in
+                let lhsMuted = isMuted(for: lhs), rhsMuted = isMuted(for: rhs)
+                if lhsMuted != rhsMuted { return !lhsMuted }
+                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+            }
             .map { DisplayableApp.active($0) }
 
-        return pinnedActive + pinnedInactive + unpinnedActive
+        // Muted apps that aren't running: keep them visible so they can be unmuted any time
+        let listedIdentifiers = activeIdentifiers.union(pinnedInactiveInfos.map { $0.persistenceIdentifier })
+        let mutedInactive = settingsManager.getMutedAppInfo()
+            .filter { !listedIdentifiers.contains($0.persistenceIdentifier) }
+            .filter { !appListCoordinator.isIgnored(identifier: $0.persistenceIdentifier) }
+            .sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+            .map { DisplayableApp.pinnedInactive($0) }
+
+        return pinnedActive + pinnedInactive + unpinnedActive + mutedInactive
     }
 
     // MARK: - Pinning
@@ -511,6 +529,7 @@ final class AudioEngine {
 
     func setMuteForInactive(identifier: String, to muted: Bool) {
         appListCoordinator.setMuteForInactive(identifier: identifier, to: muted)
+        processMonitor.requestRefresh()
     }
 
     func getEQSettingsForInactive(identifier: String) -> EQSettings {
@@ -732,12 +751,34 @@ final class AudioEngine {
         guard let app = apps.first(where: { $0.bundleID == bundleID }) else {
             return false
         }
-        return app.processObjectIDs.contains { $0.readProcessIsRunning() }
+        return app.processObjectIDs.contains { $0.readProcessIsRunningOutput() }
     }
 
     func setMute(for app: AudioApp, to muted: Bool) {
         volumeState.setMute(for: app.id, to: muted, identifier: app.persistenceIdentifier)
         taps[app.id]?.isMuted = muted
+        if muted {
+            settingsManager.rememberMutedApp(PinnedAppInfo(
+                persistenceIdentifier: app.persistenceIdentifier,
+                displayName: app.name,
+                bundleID: app.bundleID
+            ))
+        }
+        // Muted apps stay listed while silent; unmuted silent apps drop off the list.
+        processMonitor.requestRefresh()
+    }
+
+    /// Keeps each live tap pointed at all of its app's current audio processes, so a new
+    /// helper process (e.g. Chrome's audio service restarting) is covered immediately.
+    private func syncTapProcessLists(_ apps: [AudioApp]) {
+        for app in apps {
+            guard let tap = taps[app.id],
+                  Set(tap.app.processObjectIDs) != Set(app.processObjectIDs) else { continue }
+            if !tap.updateProcessObjectIDs(app.processObjectIDs) {
+                logger.info("Recreating tap for \(app.name, privacy: .public): process list changed")
+                Task { await self.recreateTap(for: app.id) }
+            }
+        }
     }
 
     func getMute(for app: AudioApp) -> Bool {

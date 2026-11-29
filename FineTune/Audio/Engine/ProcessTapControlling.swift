@@ -1,3 +1,5 @@
+import AudioToolbox
+
 /// Abstraction over process tap controllers for testability.
 ///
 /// **Threading:** The protocol surface is `@MainActor` — AudioEngine and tests
@@ -32,9 +34,14 @@ protocol ProcessTapControlling: AnyObject, Sendable {
     var tapSourceDeviceUID: String? { get }
     func refreshTapSource(_ preferredDeviceUID: String?) async throws
     func recreateForOutputRateChange() async throws
+    /// Points the live tap(s) at a new set of process objects without tearing them down.
+    /// Returns false if the tap could not be updated in place (caller should recreate it).
+    func updateProcessObjectIDs(_ processObjectIDs: [AudioObjectID]) -> Bool
 }
 
 extension ProcessTapControlling {
+    func updateProcessObjectIDs(_ processObjectIDs: [AudioObjectID]) -> Bool { false }
+
     /// Convenience activation with default state. Production callers must pass an
     /// `initial:` populated from persisted settings — defaults leave the first audio
     /// callbacks running with no EQ/AutoEQ/Loudness and unity volume ramp.
